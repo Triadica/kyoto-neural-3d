@@ -26,7 +26,7 @@ impl KyotoScene {
                 }
                 Err(err) => {
                     eprintln!(
-                        "[SCENE] Failed to load OBJ '{}': {}. Falling back to built-in Kyoto Gion/Kamogawa block.",
+                        "[SCENE] Failed to load OBJ '{}': {}. Falling back to built-in Kyoto Gion/Yasaka district.",
                         path, err
                     );
                 }
@@ -35,7 +35,6 @@ impl KyotoScene {
         Self::procedural_kyoto_gion()
     }
 
-    /// Zero-dependency Wavefront .obj loader for official MLIT Project PLATEAU Kyoto City 3D tiles
     fn from_plateau_obj(path: &str) -> Result<Self, String> {
         let file = File::open(Path::new(path)).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
@@ -63,8 +62,7 @@ impl KyotoScene {
                         if i > 0 {
                             Some((i - 1) as usize)
                         } else if i < 0 {
-                            let len = verts.len() as isize;
-                            let resolved = len + i;
+                            let resolved = verts.len() as isize + i;
                             if resolved >= 0 {
                                 Some(resolved as usize)
                             } else {
@@ -87,7 +85,6 @@ impl KyotoScene {
             return Err("OBJ contains no valid geometry".to_string());
         }
 
-        // Auto-center and normalize scale so any PLATEAU Kyoto tile sits cleanly in a ~120m arena
         let mut bmin = Vec3::splat(f32::MAX);
         let mut bmax = Vec3::splat(f32::MIN);
         for &v in &verts {
@@ -115,7 +112,6 @@ impl KyotoScene {
             if n.length_squared() < 0.01 {
                 continue;
             }
-            // Semantic classification: upward faces = roof (3) or road (1), vertical faces = building wall (2)
             let sem = if n.y.abs() > 0.65 {
                 if p0.y < 1.0 && p1.y < 1.0 && p2.y < 1.0 {
                     1.0
@@ -145,257 +141,568 @@ impl KyotoScene {
         })
     }
 
-    /// Built-in Kyoto Gion Hanamikoji + Yasaka Five-Story Pagoda + Kamogawa River & Bridge (PLATEAU LOD2 style)
+    /// Rich Kyoto Gion + Shirakawa Canal + Arched Red Bridge + Illuminated Yasaka Five-Story Pagoda
     pub fn procedural_kyoto_gion() -> Self {
         let mut boxes: Vec<GpuBox> = Vec::with_capacity(MAX_BOXES);
 
-        let mut push_box = |min_p: Vec3, max_p: Vec3, sem: f32, roof_slope: f32, col: Vec3, emissive: f32| {
-            if boxes.len() < MAX_BOXES {
-                boxes.push(GpuBox {
-                    min_p: [min_p.x, min_p.y, min_p.z, sem],
-                    max_p: [max_p.x, max_p.y, max_p.z, roof_slope],
-                    color: [col.x, col.y, col.z, emissive],
-                });
-            }
-        };
+        let mut push_box =
+            |min_p: Vec3, max_p: Vec3, sem: f32, roof_slope: f32, col: Vec3, emissive: f32| {
+                if boxes.len() < MAX_BOXES {
+                    boxes.push(GpuBox {
+                        min_p: [min_p.x, min_p.y, min_p.z, sem],
+                        max_p: [max_p.x, max_p.y, max_p.z, roof_slope],
+                        color: [col.x, col.y, col.z, emissive],
+                    });
+                }
+            };
 
-        // 1. Kamogawa River channel on the left side (x in [-48, -22]) + stone embankments
-        push_box(
-            Vec3::new(-50.0, -0.35, -75.0),
-            Vec3::new(-22.0, -0.05, 75.0),
-            5.0, // river
-            0.0,
-            Vec3::new(0.14, 0.24, 0.34),
-            0.0,
-        );
-        // Wooden bridge (Shijo/Gojo style) crossing Kamogawa at z = -12
-        push_box(
-            Vec3::new(-52.0, 0.0, -16.0),
-            Vec3::new(-20.0, 1.2, -8.0),
-            6.0, // bridge
-            0.0,
-            Vec3::new(0.46, 0.36, 0.26),
-            0.0,
-        );
-        // Bridge wooden railings & vermilion posts
-        push_box(
-            Vec3::new(-52.0, 1.2, -16.1),
-            Vec3::new(-20.0, 2.2, -15.5),
-            6.0,
-            0.0,
-            Vec3::new(0.58, 0.22, 0.16),
-            0.0,
-        );
-        push_box(
-            Vec3::new(-52.0, 1.2, -8.5),
-            Vec3::new(-20.0, 2.2, -7.9),
-            6.0,
-            0.0,
-            Vec3::new(0.58, 0.22, 0.16),
-            0.0,
-        );
-
-        // 2. Yasaka Five-Story Pagoda (八坂の塔 / 法観寺五重塔) at the focal end of Hanamikoji street (x=0, z=28)
+        // -------------------------------------------------------------------
+        // 1. HERO LANDMARK: Illuminated Yasaka Five-Story Pagoda (八坂五重塔)
+        // Positioned prominently at (0, 0, 18) with unobstructed sightline!
+        // -------------------------------------------------------------------
         let pag_x = 0.0;
-        let pag_z = 28.0;
-        // Stone platform
+        let pag_z = 18.0;
+        // Two-tier stone temple foundation + wide stone steps
         push_box(
-            Vec3::new(pag_x - 7.5, 0.0, pag_z - 7.5),
-            Vec3::new(pag_x + 7.5, 1.8, pag_z + 7.5),
+            Vec3::new(pag_x - 8.5, 0.0, pag_z - 8.5),
+            Vec3::new(pag_x + 8.5, 1.1, pag_z + 8.5),
             4.0,
             0.0,
-            Vec3::new(0.45, 0.43, 0.40),
-            0.0,
+            Vec3::new(0.46, 0.43, 0.39),
+            0.08,
         );
-        // 5 tiered pagoda cores + overhanging kawara tile eaves
-        let mut cur_y = 1.8;
+        push_box(
+            Vec3::new(pag_x - 6.8, 1.1, pag_z - 6.8),
+            Vec3::new(pag_x + 6.8, 2.2, pag_z + 6.8),
+            4.0,
+            0.0,
+            Vec3::new(0.52, 0.48, 0.42),
+            0.12,
+        );
+        // Stone approach stairs
+        for s in 0..4 {
+            let sy = s as f32 * 0.55;
+            let sz = pag_z - 10.4 + s as f32 * 0.85;
+            push_box(
+                Vec3::new(-3.2, sy, sz),
+                Vec3::new(3.2, sy + 0.55, sz + 0.9),
+                1.0,
+                0.0,
+                Vec3::new(0.44, 0.41, 0.38),
+                0.05,
+            );
+        }
+        // Two glowing stone temple lanterns (石灯笼) flanking the pagoda stairs
+        for side in [-1.0f32, 1.0f32] {
+            let lx = side * 4.4;
+            let lz = pag_z - 10.6;
+            push_box(
+                Vec3::new(lx - 0.35, 0.0, lz - 0.35),
+                Vec3::new(lx + 0.35, 1.65, lz + 0.35),
+                4.0,
+                0.0,
+                Vec3::new(0.48, 0.46, 0.42),
+                0.0,
+            );
+            push_box(
+                Vec3::new(lx - 0.42, 1.65, lz - 0.42),
+                Vec3::new(lx + 0.42, 2.35, lz + 0.42),
+                8.0,
+                0.0,
+                Vec3::new(1.0, 0.72, 0.32),
+                3.0,
+            );
+            push_box(
+                Vec3::new(lx - 0.65, 2.35, lz - 0.65),
+                Vec3::new(lx + 0.65, 2.75, lz + 0.65),
+                3.0,
+                0.0,
+                Vec3::new(0.36, 0.35, 0.34),
+                0.0,
+            );
+        }
+
+        // 5 Iconic Pagoda Tiers — warm golden uplighting + stepped upturned double eaves!
+        let mut cur_y = 2.2;
         for tier in 0..5 {
             let t = tier as f32;
-            let core_r = 4.6 - t * 0.42;
-            let eave_r = core_r + 2.4 - t * 0.16;
-            let h = 4.6 - t * 0.28;
-            // Wooden core
+            let core_r = 4.6 - t * 0.46;
+            let mid_eave_r = core_r + 1.55 - t * 0.10;
+            let outer_eave_r = core_r + 2.75 - t * 0.18;
+            let h = 4.2 - t * 0.24;
+
+            // Warm-lit vermilion & cedar wooden pagoda core
             push_box(
                 Vec3::new(pag_x - core_r, cur_y, pag_z - core_r),
                 Vec3::new(pag_x + core_r, cur_y + h, pag_z + core_r),
                 4.0,
                 0.0,
-                Vec3::new(0.42, 0.26, 0.18),
-                0.0,
+                Vec3::new(0.68, 0.34, 0.20),
+                0.42, // warm architectural spotlight glow so Pagoda ALWAYS pops in AI render!
             );
-            // Sweeping dark tile roof eave
+            // Illuminated golden balcony band & shoji windows around each story
             push_box(
-                Vec3::new(pag_x - eave_r, cur_y + h - 0.3, pag_z - eave_r),
-                Vec3::new(pag_x + eave_r, cur_y + h + 1.15, pag_z + eave_r),
+                Vec3::new(pag_x - core_r - 0.25, cur_y + 0.55, pag_z - core_r - 0.25),
+                Vec3::new(pag_x + core_r + 0.25, cur_y + 1.45, pag_z + core_r + 0.25),
+                8.0,
+                0.0,
+                Vec3::new(1.0, 0.74, 0.38),
+                0.95,
+            );
+            // Lower overhanging eave skirt (stepped pagoda roof silhouette)
+            push_box(
+                Vec3::new(pag_x - outer_eave_r, cur_y + h - 0.35, pag_z - outer_eave_r),
+                Vec3::new(pag_x + outer_eave_r, cur_y + h + 0.55, pag_z + outer_eave_r),
                 3.0,
                 0.7,
-                Vec3::new(0.18, 0.20, 0.24),
-                0.0,
+                Vec3::new(0.24, 0.26, 0.31),
+                0.10,
             );
-            cur_y += h + 0.9;
+            // Upper pitched roof step
+            push_box(
+                Vec3::new(pag_x - mid_eave_r, cur_y + h + 0.55, pag_z - mid_eave_r),
+                Vec3::new(pag_x + mid_eave_r, cur_y + h + 1.35, pag_z + mid_eave_r),
+                3.0,
+                0.7,
+                Vec3::new(0.28, 0.30, 0.35),
+                0.12,
+            );
+            cur_y += h + 1.15;
         }
-        // Bronze spire (Sorin 相輪)
+        // Golden bronze Sorin spire (相輪) crowning the Pagoda
         push_box(
-            Vec3::new(pag_x - 0.35, cur_y, pag_z - 0.35),
-            Vec3::new(pag_x + 0.35, cur_y + 7.5, pag_z + 0.35),
+            Vec3::new(pag_x - 0.9, cur_y, pag_z - 0.9),
+            Vec3::new(pag_x + 0.9, cur_y + 1.2, pag_z + 0.9),
             4.0,
             0.0,
-            Vec3::new(0.55, 0.48, 0.32),
+            Vec3::new(0.86, 0.68, 0.32),
+            0.55,
+        );
+        push_box(
+            Vec3::new(pag_x - 0.28, cur_y + 1.2, pag_z - 0.28),
+            Vec3::new(pag_x + 0.28, cur_y + 8.5, pag_z + 0.28),
+            4.0,
             0.0,
+            Vec3::new(0.95, 0.78, 0.38),
+            0.85,
         );
 
-        // 3. Two rows of traditional Kyoto Machiya (京町家) lining Hanamikoji cobblestone street (x = -12..-5 and x = 5..12)
-        let mut seed: u32 = 2026_1125;
+        // -------------------------------------------------------------------
+        // 2. FOREGROUND SHIRAKAWA CANAL & ARCHED VERMILION WOODEN BRIDGE
+        // Canal cuts across z in [-18.5, -13.0] with stone embankments
+        // -------------------------------------------------------------------
+        push_box(
+            Vec3::new(-45.0, -0.30, -18.5),
+            Vec3::new(45.0, 0.04, -13.0),
+            5.0, // reflective canal water
+            0.0,
+            Vec3::new(0.10, 0.20, 0.32),
+            0.0,
+        );
+        // Arched wooden bridge deck across the canal at x in [-4.4, 4.4]
+        push_box(
+            Vec3::new(-4.5, 0.0, -19.2),
+            Vec3::new(4.5, 0.55, -12.3),
+            6.0,
+            0.0,
+            Vec3::new(0.36, 0.27, 0.20),
+            0.0,
+        );
+        push_box(
+            Vec3::new(-4.5, 0.45, -17.6),
+            Vec3::new(4.5, 0.90, -13.9),
+            6.0,
+            0.0,
+            Vec3::new(0.38, 0.28, 0.21),
+            0.0,
+        );
+        // Vermilion bridge railings & glowing Giboshi corner post lanterns
+        for side in [-1.0f32, 1.0f32] {
+            let rx = side * 4.35;
+            push_box(
+                Vec3::new(rx - 0.16, 0.75, -19.0),
+                Vec3::new(rx + 0.16, 1.75, -12.5),
+                4.0,
+                0.0,
+                Vec3::new(0.84, 0.18, 0.12),
+                0.15,
+            );
+            for bz in [-18.8f32, -12.7f32] {
+                push_box(
+                    Vec3::new(rx - 0.22, 1.75, bz - 0.22),
+                    Vec3::new(rx + 0.22, 2.35, bz + 0.22),
+                    8.0,
+                    0.0,
+                    Vec3::new(1.0, 0.74, 0.34),
+                    2.8,
+                );
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // 3. TWO ROWS OF DETAILED KYOTO MACHIYA TOWNHOUSES (京町家)
+        // Lining Hanamikoji street (z = -36..-20 and z = -11..+8)
+        // -------------------------------------------------------------------
+        let mut seed: u32 = 2026_1126;
         let mut next_f = || -> f32 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             ((seed >> 8) as f32) / 16_777_216.0
         };
 
-        for side in [-1.0f32, 1.0f32] {
-            let mut z = -42.0f32;
-            while z < 16.0 {
-                let len = 5.2 + next_f() * 3.8;
-                let depth = 7.0 + next_f() * 3.5;
-                let height = 5.4 + next_f() * 2.8;
-                let street_x = side * 5.2;
-                let (x0, x1) = if side < 0.0 {
-                    (street_x - depth, street_x)
-                } else {
-                    (street_x, street_x + depth)
-                };
+        let segments: [(f32, f32); 2] = [(-36.0, -20.0), (-11.0, 7.5)];
+        for &(z_start, z_end) in &segments {
+            for side in [-1.0f32, 1.0f32] {
+                let mut z = z_start;
+                while z < z_end {
+                    let len = (4.8 + next_f() * 3.0).min(z_end - z);
+                    if len < 2.2 {
+                        break;
+                    }
+                    let depth = 7.5 + next_f() * 3.0;
+                    let height = 5.6 + next_f() * 2.4;
+                    let street_x = side * 5.6;
+                    let (x0, x1) = if side < 0.0 {
+                        (street_x - depth, street_x)
+                    } else {
+                        (street_x, street_x + depth)
+                    };
 
-                // Dark cedar wood & white plaster Machiya facade
-                let wood_tone = 0.20 + next_f() * 0.14;
-                push_box(
-                    Vec3::new(x0, 0.0, z),
-                    Vec3::new(x1, height, z + len - 0.25),
-                    2.0, // machiya building
-                    0.0,
-                    Vec3::new(wood_tone * 1.15, wood_tone * 0.95, wood_tone * 0.78),
-                    0.0,
-                );
-                // First-floor overhanging wooden eaves (Hisashi 庇)
-                let eave_out = side * -0.9;
-                let (ex0, ex1) = if side < 0.0 {
-                    (street_x - 0.5, street_x - eave_out)
-                } else {
-                    (street_x - eave_out, street_x + 0.5)
-                };
-                push_box(
-                    Vec3::new(ex0.min(ex1), 2.8, z),
-                    Vec3::new(ex0.max(ex1), 3.35, z + len - 0.25),
-                    3.0,
-                    0.0,
-                    Vec3::new(0.20, 0.21, 0.24),
-                    0.0,
-                );
-                // Sloped Kawara ceramic tile roof
-                push_box(
-                    Vec3::new(x0 - 0.5, height, z - 0.2),
-                    Vec3::new(x1 + 0.5, height + 2.2, z + len - 0.05),
-                    3.0, // roof tile
-                    1.0,
-                    Vec3::new(0.21, 0.23, 0.27),
-                    0.0,
-                );
-                // Warm glowing paper lantern (Chochin 提灯) hanging outside each teahouse
-                let lx = side * 4.55;
-                let lz = z + len * 0.5;
-                push_box(
-                    Vec3::new(lx - 0.28, 2.15, lz - 0.28),
-                    Vec3::new(lx + 0.28, 2.78, lz + 0.28),
-                    8.0, // lantern
-                    0.0,
-                    Vec3::new(1.0, 0.72, 0.34),
-                    2.6,
-                );
+                    // Main Machiya dark cedar & plaster facade
+                    let wood = 0.18 + next_f() * 0.12;
+                    push_box(
+                        Vec3::new(x0, 0.0, z),
+                        Vec3::new(x1, height, z + len - 0.2),
+                        2.0,
+                        0.0,
+                        Vec3::new(wood * 1.18, wood * 0.94, wood * 0.76),
+                        0.0,
+                    );
+                    // First-floor overhanging tiled eave (Hisashi 庇)
+                    let (ex0, ex1) = if side < 0.0 {
+                        (street_x - 0.4, street_x + 1.05)
+                    } else {
+                        (street_x - 1.05, street_x + 0.4)
+                    };
+                    push_box(
+                        Vec3::new(ex0, 2.75, z - 0.05),
+                        Vec3::new(ex1, 3.30, z + len - 0.15),
+                        3.0,
+                        0.0,
+                        Vec3::new(0.20, 0.22, 0.26),
+                        0.0,
+                    );
+                    // Stepped Kawara pitched roof (2 steps for realistic gabled skyline!)
+                    push_box(
+                        Vec3::new(x0 - 0.6, height, z - 0.15),
+                        Vec3::new(x1 + 0.6, height + 1.15, z + len - 0.05),
+                        3.0,
+                        1.0,
+                        Vec3::new(0.19, 0.21, 0.26),
+                        0.0,
+                    );
+                    push_box(
+                        Vec3::new(x0 + 1.2, height + 1.15, z + 0.05),
+                        Vec3::new(x1 - 1.2, height + 2.35, z + len - 0.25),
+                        3.0,
+                        1.0,
+                        Vec3::new(0.23, 0.25, 0.30),
+                        0.0,
+                    );
 
-                z += len;
+                    // Crimson / indigo Noren shop curtain hanging under the first-floor eave
+                    let nx = side * 5.25;
+                    let noren_col = if next_f() > 0.45 {
+                        Vec3::new(0.72, 0.14, 0.14) // vermilion/crimson noren
+                    } else {
+                        Vec3::new(0.14, 0.22, 0.46) // indigo noren
+                    };
+                    push_box(
+                        Vec3::new(nx - 0.12, 1.85, z + len * 0.25),
+                        Vec3::new(nx + 0.12, 2.75, z + len * 0.72),
+                        4.0,
+                        0.0,
+                        noren_col,
+                        0.15,
+                    );
+
+                    // Hanging glowing Kyoto paper lantern (Chochin) + glowing standing signboard
+                    let lx = side * 4.85;
+                    let lz = z + len * 0.5;
+                    push_box(
+                        Vec3::new(lx - 0.26, 2.05, lz - 0.26),
+                        Vec3::new(lx + 0.26, 2.72, lz + 0.26),
+                        8.0,
+                        0.0,
+                        Vec3::new(1.0, 0.70, 0.30),
+                        2.9,
+                    );
+                    if next_f() > 0.35 {
+                        // Standing wooden street lantern box (Andon 行灯) on pavement
+                        let ax = side * 4.95;
+                        let az = z + 0.9;
+                        push_box(
+                            Vec3::new(ax - 0.22, 0.0, az - 0.22),
+                            Vec3::new(ax + 0.22, 0.95, az + 0.22),
+                            8.0,
+                            0.0,
+                            Vec3::new(1.0, 0.76, 0.42),
+                            2.2,
+                        );
+                    }
+
+                    z += len;
+                }
             }
         }
 
-        // 4. Outer Kyoto city blocks (PLATEAU LOD2 mid-rise background buildings on East & Far North)
-        for bx in 0..5 {
-            for bz in 0..6 {
-                let cx = 22.0 + bx as f32 * 13.5;
-                let cz = -38.0 + bz as f32 * 14.5;
-                let w = 4.2 + next_f() * 2.2;
-                let d = 4.5 + next_f() * 2.5;
-                let h = 7.5 + next_f() * 14.0;
-                let grey = 0.52 + next_f() * 0.22;
-                push_box(
-                    Vec3::new(cx - w, 0.0, cz - d),
-                    Vec3::new(cx + w, h, cz + d),
-                    2.0,
-                    0.0,
-                    Vec3::new(grey, grey * 0.97, grey * 0.93),
-                    0.0,
-                );
-            }
-        }
-
-        // 5. Cherry blossom / maple trees lining the Kamogawa embankment (x = -19.5)
-        for i in 0..10 {
-            let tz = -40.0 + i as f32 * 9.2;
+        // -------------------------------------------------------------------
+        // 4. BLOOMING SAKURA & WEEPING WILLOW TREES ALONG CANAL & PAGODA COURTYARD
+        // -------------------------------------------------------------------
+        let tree_spots: [(f32, f32, f32); 12] = [
+            (-8.5, -19.6, 2.7),
+            (-14.0, -19.5, 3.0),
+            (8.5, -19.6, 2.8),
+            (14.5, -19.4, 3.1),
+            (-9.0, -12.0, 2.6),
+            (9.2, -12.0, 2.9),
+            (-10.5, 12.5, 3.2),
+            (10.5, 12.5, 3.2),
+            (-12.0, 22.0, 3.6),
+            (12.0, 22.0, 3.6),
+            (-6.8, 8.8, 2.2),
+            (6.8, 8.8, 2.2),
+        ];
+        for (tx, tz, r) in tree_spots {
             // Trunk
             push_box(
-                Vec3::new(-19.8, 0.0, tz - 0.3),
-                Vec3::new(-19.2, 3.6, tz + 0.3),
+                Vec3::new(tx - 0.28, 0.0, tz - 0.28),
+                Vec3::new(tx + 0.28, 3.4, tz + 0.28),
                 2.0,
                 0.0,
-                Vec3::new(0.28, 0.20, 0.14),
+                Vec3::new(0.24, 0.17, 0.12),
                 0.0,
             );
-            // Blossoming canopy
-            let r = 2.4 + next_f() * 1.1;
+            // Layered sakura blossom crown (2 overlapping clusters for organic silhouette)
             push_box(
-                Vec3::new(-19.5 - r, 3.2, tz - r),
-                Vec3::new(-19.5 + r, 3.2 + r * 1.65, tz + r),
-                7.0, // sakura tree
+                Vec3::new(tx - r, 2.9, tz - r),
+                Vec3::new(tx + r, 2.9 + r * 1.25, tz + r),
+                7.0,
                 0.0,
-                Vec3::new(0.95, 0.72, 0.78),
+                Vec3::new(0.95, 0.68, 0.78),
+                0.12,
+            );
+            push_box(
+                Vec3::new(tx - r * 0.7, 3.4 + r * 0.6, tz - r * 0.7),
+                Vec3::new(tx + r * 0.7, 3.4 + r * 1.55, tz + r * 0.7),
+                7.0,
                 0.0,
+                Vec3::new(0.98, 0.76, 0.84),
+                0.14,
             );
         }
 
-        // 6. Vermilion Torii gate framing the entrance to Yasaka Pagoda lane (z = -26)
+        // -------------------------------------------------------------------
+        // 5. DISTANT HIGASHIYAMA TEMPLE PAVILIONS & HILLSIDE ROOFS BEHIND PAGODA
+        // -------------------------------------------------------------------
+        let hillside: [(f32, f32, f32, f32); 6] = [
+            (-22.0, 34.0, 9.0, 8.5),
+            (22.0, 34.0, 9.5, 9.0),
+            (-15.0, 44.0, 11.0, 11.5),
+            (16.0, 44.0, 10.5, 11.0),
+            (-28.0, 20.0, 8.0, 7.5),
+            (28.0, 20.0, 8.0, 7.5),
+        ];
+        for (hx, hz, hw, hh) in hillside {
+            push_box(
+                Vec3::new(hx - hw * 0.5, 0.0, hz - hw * 0.5),
+                Vec3::new(hx + hw * 0.5, hh, hz + hw * 0.5),
+                2.0,
+                0.0,
+                Vec3::new(0.26, 0.22, 0.20),
+                0.06,
+            );
+            push_box(
+                Vec3::new(hx - hw * 0.65, hh, hz - hw * 0.65),
+                Vec3::new(hx + hw * 0.65, hh + 2.2, hz + hw * 0.65),
+                3.0,
+                1.0,
+                Vec3::new(0.18, 0.20, 0.26),
+                0.04,
+            );
+        }
+
+        // -------------------------------------------------------------------
+        // 6. SIDE-COURTYARD VERMILION TORII GATE (framing the west garden, NOT blocking the Pagoda!)
+        // -------------------------------------------------------------------
+        let tx = -12.5;
+        let tz = 3.5;
         push_box(
-            Vec3::new(-4.4, 0.0, -26.4),
-            Vec3::new(-3.7, 7.2, -25.7),
-            4.0,
-            0.0,
-            Vec3::new(0.84, 0.18, 0.12),
-            0.0,
-        );
-        push_box(
-            Vec3::new(3.7, 0.0, -26.4),
-            Vec3::new(4.4, 7.2, -25.7),
-            4.0,
-            0.0,
-            Vec3::new(0.84, 0.18, 0.12),
-            0.0,
-        );
-        push_box(
-            Vec3::new(-5.8, 6.9, -26.7),
-            Vec3::new(5.8, 7.75, -25.4),
+            Vec3::new(tx - 0.35, 0.0, tz - 3.2),
+            Vec3::new(tx + 0.35, 6.8, tz - 2.5),
             4.0,
             0.0,
             Vec3::new(0.86, 0.16, 0.10),
+            0.18,
+        );
+        push_box(
+            Vec3::new(tx - 0.35, 0.0, tz + 2.5),
+            Vec3::new(tx + 0.35, 6.8, tz + 3.2),
+            4.0,
+            0.0,
+            Vec3::new(0.86, 0.16, 0.10),
+            0.18,
+        );
+        push_box(
+            Vec3::new(tx - 0.6, 6.5, tz - 4.4),
+            Vec3::new(tx + 0.6, 7.35, tz + 4.4),
+            4.0,
+            0.0,
+            Vec3::new(0.88, 0.15, 0.10),
+            0.22,
+        );
+
+        // -------------------------------------------------------------------
+        // 7. STREET-LEVEL KYOTO MICRO-PROPS: Bamboo Inuyarai fences, Bridge Piers & Overhead Lantern Strings
+        // -------------------------------------------------------------------
+        for px in [-3.4f32, 0.0f32, 3.4f32] {
+            push_box(
+                Vec3::new(px - 0.35, -0.35, -16.2),
+                Vec3::new(px + 0.35, 0.55, -15.3),
+                4.0,
+                0.0,
+                Vec3::new(0.36, 0.35, 0.34),
+                0.0,
+            );
+        }
+        // Traditional curved bamboo fences (犬矢来 Inuyarai) lining the base of Machiya fronts
+        for side in [-1.0f32, 1.0f32] {
+            let fx = side * 5.25;
+            for fz in [-33.0f32, -27.5, -22.5, -9.0, -3.5, 2.0] {
+                push_box(
+                    Vec3::new(fx - 0.28, 0.0, fz),
+                    Vec3::new(fx + 0.28, 0.85, fz + 3.2),
+                    6.0,
+                    0.0,
+                    Vec3::new(0.46, 0.36, 0.22),
+                    0.0,
+                );
+            }
+        }
+        // Festive overhead lantern strings spanning across Hanamikoji street
+        for sz in [-24.0f32, -7.5f32, 3.5f32] {
+            push_box(
+                Vec3::new(-5.5, 5.85, sz - 0.04),
+                Vec3::new(5.5, 5.93, sz + 0.04),
+                2.0,
+                0.0,
+                Vec3::new(0.10, 0.10, 0.12),
+                0.0,
+            );
+            for k in -2i32..=2i32 {
+                let lx = k as f32 * 2.1;
+                let sag = 0.32 * (1.0 - (lx / 5.5).powi(2));
+                let ly = 5.45 - sag;
+                let col = if k % 2 == 0 {
+                    Vec3::new(1.0, 0.68, 0.30)
+                } else {
+                    Vec3::new(1.0, 0.42, 0.24)
+                };
+                push_box(
+                    Vec3::new(lx - 0.20, ly - 0.28, sz - 0.20),
+                    Vec3::new(lx + 0.20, ly + 0.28, sz + 0.20),
+                    8.0,
+                    0.0,
+                    col,
+                    2.6,
+                );
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // 8. SHIRAKAWA MOORED WOODEN RIVERBOAT (屋形船) & WHITE-PLASTER TEMPLE COURTYARD WALLS (白壁土塀)
+        // -------------------------------------------------------------------
+        push_box(
+            Vec3::new(6.8, -0.05, -16.8),
+            Vec3::new(12.2, 0.55, -14.8),
+            6.0,
+            0.0,
+            Vec3::new(0.32, 0.22, 0.14),
             0.0,
         );
         push_box(
-            Vec3::new(-4.8, 5.6, -26.3),
-            Vec3::new(4.8, 6.15, -25.8),
-            4.0,
+            Vec3::new(7.6, 0.55, -16.6),
+            Vec3::new(11.4, 1.55, -15.0),
+            3.0,
             0.0,
-            Vec3::new(0.82, 0.16, 0.10),
+            Vec3::new(0.22, 0.20, 0.22),
             0.0,
         );
+        push_box(
+            Vec3::new(6.6, 0.65, -16.05),
+            Vec3::new(7.1, 1.25, -15.55),
+            8.0,
+            0.0,
+            Vec3::new(1.0, 0.68, 0.28),
+            3.0,
+        );
+        for side in [-1.0f32, 1.0f32] {
+            let wx0 = if side < 0.0 { -16.0 } else { 6.2 };
+            let wx1 = if side < 0.0 { -6.2 } else { 16.0 };
+            push_box(
+                Vec3::new(wx0, 0.0, 10.2),
+                Vec3::new(wx1, 2.35, 10.85),
+                4.0,
+                0.0,
+                Vec3::new(0.82, 0.80, 0.75),
+                0.05,
+            );
+            push_box(
+                Vec3::new(wx0 - 0.2, 2.35, 9.95),
+                Vec3::new(wx1 + 0.2, 2.75, 11.10),
+                3.0,
+                0.0,
+                Vec3::new(0.20, 0.22, 0.26),
+                0.0,
+            );
+        }
 
         Self {
             boxes,
             tris: Vec::new(),
-            label: "京都祇园·鸭川·八坂塔 (内置 LOD2 街区)".to_string(),
+            label: "京都祇园白川·朱红桥·八坂五重塔".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_scene_fits_gpu_buffers() {
+        let scene = KyotoScene::load_or_default(None);
+        assert!(!scene.boxes.is_empty() && scene.boxes.len() <= MAX_BOXES);
+        assert!(scene.tris.is_empty());
+        for b in &scene.boxes {
+            for a in 0..3 {
+                assert!(b.min_p[a] <= b.max_p[a], "inverted box {:?}", b);
+            }
+        }
+    }
+
+    #[test]
+    fn loads_minimal_obj_quad() {
+        let path = std::env::temp_dir().join(format!("kyoto_obj_test_{}.obj", std::process::id()));
+        std::fs::write(&path, "v 0 0 0\nv 10 0 0\nv 10 8 0\nv 0 8 0\nf 1 2 3\nf 1 3 4\n").unwrap();
+        let scene = KyotoScene::load_or_default(path.to_str());
+        std::fs::remove_file(&path).ok();
+        assert_eq!(scene.tris.len(), 2);
+        assert!(scene.label.starts_with("PLATEAU OBJ"));
+    }
+
+    #[test]
+    fn missing_obj_falls_back_to_builtin_district() {
+        let scene = KyotoScene::load_or_default(Some("/nonexistent/kyoto.obj"));
+        assert!(!scene.boxes.is_empty());
     }
 }
