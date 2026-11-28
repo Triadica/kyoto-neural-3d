@@ -1,0 +1,41 @@
+[package]
+name = "kyoto-neural-3d"
+version = "0.1.0"
+edition = "2021"
+default-run = "kyoto-neural-3d"
+description = "Kyoto 3D District (PLATEAU OBJ + Procedural Gion/Kamogawa) in Rust + Metal paired with Real-Time Neural Rendering"
+
+[[bin]]
+name = "kyoto-neural-3d"
+path = "src/main.rs"
+
+[dependencies]
+glam = "0.29"
+winit = "0.30"
+gilrs = "0.11"
+raw-window-handle = "0.6"
+raw-window-metal = "1.1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSError"] }
+objc2-core-foundation = "0.3"
+objc2-quartz-core = { version = "0.3", features = ["CALayer", "CAMetalLayer", "objc2-metal"] }
+objc2-metal = { version = "0.3", features = [
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

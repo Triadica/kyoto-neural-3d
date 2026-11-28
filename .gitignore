@@ -1,0 +1,6 @@
+/target
+perf_log.txt
+.DS_Store
+neural_renderer/.venv
+neural_renderer/__pycache__
+assets/*.zip
