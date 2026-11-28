@@ -20,6 +20,7 @@ Usage:
 
 import argparse
 import os
+import shutil
 import time
 import numpy as np
 import torch
@@ -188,7 +189,11 @@ def main():
     )
     args = parser.parse_args()
 
-    os.makedirs(args.out_dir, exist_ok=True)
+    # Convert into a staging dir and publish only after every artifact succeeds, so a failed
+    # re-export never leaves new metadata next to stale fixed-shape .mlpackage files.
+    stage_dir = args.out_dir.rstrip("/") + ".staging"
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    os.makedirs(stage_dir)
     is_sdxl = "sdxl" in args.model.lower()
     use_cn = is_sdxl and not args.no_controlnet
     w, h = args.width, args.height
@@ -258,7 +263,7 @@ def main():
     }
     if is_sdxl:
         meta["pooled_embeds"] = np.stack(pooled_list, axis=0)
-    meta_path = os.path.join(args.out_dir, "metadata.npz")
+    meta_path = os.path.join(stage_dir, "metadata.npz")
     np.savez(meta_path, **meta)
     print(f"[COREML] Saved {meta_path}")
 
@@ -272,7 +277,7 @@ def main():
         traced_enc,
         inputs=[ct.TensorType(name="image", shape=(1, 3, h, w), dtype=np.float16)],
         outputs=[ct.TensorType(name="latents", dtype=np.float16)],
-        save_path=os.path.join(args.out_dir, "vae_encoder.mlpackage"),
+        save_path=os.path.join(stage_dir, "vae_encoder.mlpackage"),
     )
 
     # 3. Trace & Compile Tiny VAE Decoder
@@ -285,7 +290,7 @@ def main():
         traced_dec,
         inputs=[ct.TensorType(name="latents", shape=(1, 4, lh, lw), dtype=np.float16)],
         outputs=[ct.TensorType(name="image", dtype=np.float16)],
-        save_path=os.path.join(args.out_dir, "vae_decoder.mlpackage"),
+        save_path=os.path.join(stage_dir, "vae_decoder.mlpackage"),
     )
 
     # 4. Trace & Compile Fused UNet (+ ControlNet-Depth)
@@ -330,11 +335,30 @@ def main():
         traced_unet,
         inputs=unet_inputs,
         outputs=[ct.TensorType(name="noise_pred", dtype=np.float16)],
-        save_path=os.path.join(args.out_dir, "unet_control.mlpackage"),
+        save_path=os.path.join(stage_dir, "unet_control.mlpackage"),
     )
 
+    publish_bundle(stage_dir, args.out_dir)
     print(f"\n[COREML] All done! Launch real-time server with:")
     print(f"         python3 neural_renderer/coreml_server.py --bundle {args.out_dir}")
+
+
+
+BUNDLE_ARTIFACTS = ("metadata.npz", "vae_encoder.mlpackage", "vae_decoder.mlpackage", "unet_control.mlpackage")
+
+
+def publish_bundle(stage_dir: str, out_dir: str):
+    """Swap a fully converted staging bundle into `out_dir` (previous artifacts are replaced)."""
+    os.makedirs(out_dir, exist_ok=True)
+    for name in BUNDLE_ARTIFACTS:
+        dst = os.path.join(out_dir, name)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        elif os.path.exists(dst):
+            os.remove(dst)
+        shutil.move(os.path.join(stage_dir, name), dst)
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    print(f"[COREML] Published bundle to {out_dir}")
 
 
 if __name__ == "__main__":

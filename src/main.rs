@@ -440,6 +440,10 @@ fn main() {
     let event_loop = EventLoop::new().expect("Failed to create winit EventLoop");
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App::new(fullscreen, obj_path, capture);
+    if let Some(t) = arg_val("--freeze-cruise").and_then(|v| v.parse::<f32>().ok()) {
+        app.camera.cruise_time = t;
+        app.camera.frozen = true;
+    }
     if let Some(h) = arg_val("--render-height").and_then(|v| v.parse::<u32>().ok()) {
         app.render_height = h;
     }

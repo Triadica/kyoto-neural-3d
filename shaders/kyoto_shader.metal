@@ -677,7 +677,7 @@ kernel void compositeDisplay(
             float2 rF = fract(rGrid);
             float rnd = hash12(rCell);
             if (rnd > 0.94f && fabs(rF.x - 0.5f) < 0.08f) {
-                float streak = smoothstep(0.0f, 0.25f, rF.y) * smoothstep(1.0f, 0.4f, rF.y);
+                float streak = smoothstep(0.0f, 0.25f, rF.y) * (1.0f - smoothstep(0.4f, 1.0f, rF.y));
                 outCol += float3(0.55f, 0.65f, 0.85f) * streak * 0.16f;
             }
         } else if (u.styleIdx == 1u) {
@@ -687,7 +687,7 @@ kernel void compositeDisplay(
             float2 sF = fract(sGrid) - 0.5f;
             float rnd = hash12(sCell);
             if (rnd > 0.92f) {
-                float flake = smoothstep(0.18f, 0.04f, length(sF));
+                float flake = 1.0f - smoothstep(0.04f, 0.18f, length(sF));
                 outCol = mix(outCol, float3(0.96f, 0.98f, 1.0f), flake * 0.55f);
             }
         } else if (u.styleIdx == 2u) {
@@ -697,7 +697,7 @@ kernel void compositeDisplay(
             float2 kF = fract(kGrid) - 0.5f;
             float rnd = hash12(kCell);
             if (rnd > 0.945f) {
-                float petal = smoothstep(0.22f, 0.05f, length(float2(kF.x * 1.4f, kF.y)));
+                float petal = 1.0f - smoothstep(0.05f, 0.22f, length(float2(kF.x * 1.4f, kF.y)));
                 outCol = mix(outCol, float3(1.0f, 0.74f, 0.82f), petal * 0.65f);
             }
         }

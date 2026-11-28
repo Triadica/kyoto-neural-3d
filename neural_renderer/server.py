@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Motion-Adaptive 2K+ Depth-Locked Kyoto Neural Rendering Server (Apple Silicon MPS)
-Solves BOTH maximum detail AND snappy interactive response while moving:
-  - MOVING (motion > threshold): Automatically drops to fast 896x512 1-step ControlNet-Depth + SDXL-Turbo
-    (~4x-5x faster response so newly uncovered streets & pagoda angles appear almost instantly!)
-  - SLOW / STILL: Automatically refines at full native 1408x768 3-step ControlNet-Depth + SDXL-Turbo
-    for razor-sharp 2K+ architectural detail!
-  - Per-resolution Dual-Anchor Self-Attention K/V caches prevent temporal reset across speed shifts!
-  - Packs exact captured Depth8 in RGBA alpha channel for Metal disocclusion-aware 60 FPS reprojection!
+Motion-Adaptive Depth-Locked Kyoto Neural Rendering Server (Apple Silicon MPS)
+  - Always renders at the viewport's native conditioning resolution (1024x576) with
+    SDXL-Turbo + ControlNet-Depth and deterministic Euler steps.
+  - MOVING (large frame-to-frame pixel change): drops one scheduler step (never below 2,
+    never above --steps) for a faster response.
+  - SLOW / STILL: runs the full --steps schedule for maximum architectural detail.
+  - Per-pass Dual-Anchor Self-Attention K/V caches blend each denoising pass with the same
+    pass of the previous frame for temporal stability.
+  - Packs exact captured Depth8 in RGBA alpha channel for Metal disocclusion-aware 60 FPS reprojection.
 
 Usage:
   1. Motion-Adaptive High-Detail + Fast-Move mode (default):
@@ -73,9 +74,11 @@ class TemporalSelfAttnProcessor:
     def __init__(self, kv_mix: float = 0.34, anchor_mix: float = 0.14):
         self.kv_mix = kv_mix
         self.anchor_mix = anchor_mix
-        # Keyed by token sequence length so fast-move (896x512) and still-refine (1408x768) keep separate caches!
+        # Keyed by (denoising pass, K/V shape): pass i of this frame blends with pass i of the previous
+        # frame only, never with an earlier pass of the same frame.
         self.prev_cache = {}
         self.anchor_cache = {}
+        self.pass_idx = 0
 
     def reset(self):
         self.prev_cache.clear()
@@ -116,7 +119,7 @@ class TemporalSelfAttnProcessor:
         value = attn.to_v(ctx)
 
         if is_self_attn and (self.kv_mix > 0.0 or self.anchor_mix > 0.0):
-            skey = tuple(key.shape)
+            skey = (self.pass_idx, tuple(key.shape))
             if skey not in self.anchor_cache:
                 self.anchor_cache[skey] = (key.detach(), value.detach())
             elif skey in self.prev_cache:
@@ -341,13 +344,10 @@ class DepthLockedMPSNeuralRenderer:
             motion = float(np.mean(diff))
         self.prev_in_rgb = rgb.copy()
 
-        # Motion-Adaptive Progressive Resolution & Steps:
-        #   - Moving fast (motion > 2.6): 896x512 + 1 crisp step -> ~4x faster response!
-        #   - Slow / Still: full native 1408x768 + 3 crisp depth-locked steps -> ultra-sharp 2K+ detail!
-        # Keep resolution steady (no blurry 1-step/3-step oscillation!) — only drop 1 step when moving very fast
+        # Keep resolution steady; when moving fast, drop one step but never below 2 or above --steps
         work_w, work_h = full_w, full_h
         if self.adaptive_motion and motion > 5.0:
-            eff_steps = max(2, self.steps - 1)
+            eff_steps = self.steps - 1 if self.steps > 2 else self.steps
             eff_strength = self.strength
             self.last_mode_tag = f"FAST({work_w}x{work_h})"
         else:
@@ -399,7 +399,9 @@ class DepthLockedMPSNeuralRenderer:
                 else None
             )
 
-            for t in timesteps:
+            for pass_idx, t in enumerate(timesteps):
+                for tp in self.temporal_procs:
+                    tp.pass_idx = pass_idx
                 latent_in = self.scheduler.scale_model_input(latents, t)
 
                 down_res = None

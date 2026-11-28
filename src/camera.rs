@@ -22,6 +22,8 @@ pub struct CameraRig {
     pub sim_time: f32,
     pub cruise_time: f32,
     pub auto_cruise: bool,
+    /// Hold the cruise camera at `cruise_time` (reproducible captures via `--freeze-cruise T`)
+    pub frozen: bool,
     pub keys_down: HashSet<KeyCode>,
     pub gilrs: Option<Gilrs>,
     pub controller_name: String,
@@ -48,6 +50,7 @@ impl CameraRig {
             sim_time: 0.0,
             cruise_time: 0.0,
             auto_cruise: true,
+            frozen: false,
             keys_down: HashSet::new(),
             gilrs,
             controller_name,
@@ -301,7 +304,9 @@ impl CameraRig {
             } else {
                 1.0
             };
-            self.cruise_time += dt * speed_mul;
+            if !self.frozen {
+                self.cruise_time += dt * speed_mul;
+            }
             self.eval_cruise_pose(self.cruise_time);
             return action;
         }
