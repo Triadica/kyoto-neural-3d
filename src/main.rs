@@ -323,15 +323,17 @@ impl ApplicationHandler for App {
                         self.ai_prev_cam,
                     );
                     self.capture.elapsed += dt;
-                    let mut do_capture = std::mem::take(&mut self.capture.requested);
-                    if let Some(every) = self.capture.every {
-                        if self.capture.remaining > 0 && self.capture.elapsed >= self.capture.next_at {
-                            self.capture.next_at = self.capture.elapsed + every;
-                            self.capture.remaining -= 1;
-                            do_capture = true;
-                        }
-                    }
+                    let timed_due = self.capture.every.is_some()
+                        && self.capture.remaining > 0
+                        && self.capture.elapsed >= self.capture.next_at;
+                    let do_capture = self.capture.requested || timed_due;
                     if let Some((w, h, bgra)) = renderer.render_frame(&uniforms, do_capture) {
+                        // Advance capture state only once a frame was actually read back
+                        self.capture.requested = false;
+                        if timed_due {
+                            self.capture.next_at = self.capture.elapsed + self.capture.every.unwrap_or(0.0);
+                            self.capture.remaining -= 1;
+                        }
                         let n = self.capture.counter;
                         self.capture.counter += 1;
                         let dir = &self.capture.dir;

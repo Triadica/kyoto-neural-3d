@@ -227,10 +227,11 @@ impl KyotoMetalRenderer {
     fn ensure_targets(&mut self) {
         let dw = self.drawable_size.0.max(1) as f32;
         let dh = self.drawable_size.1.max(1) as f32;
-        // Internal G-Buffer height cap (--render-height, default 1080p); lower frees GPU time for the neural server
-        let scale = (self.max_render_h / dh).min(1.0);
-        let rw = (((dw * scale) as u32).max(320) + 1) & !1;
-        let rh = (((dh * scale) as u32).max(180) + 1) & !1;
+        // Internal G-Buffer height cap (--render-height, default 1080p); lower frees GPU time for the neural server.
+        // One uniform scale keeps the G-buffer aspect equal to the drawable's even when the 320x180 floor applies.
+        let scale = (self.max_render_h / dh).min(1.0).max(320.0 / dw).max(180.0 / dh);
+        let rw = (((dw * scale).round() as u32).max(2) + 1) & !1;
+        let rh = (((dh * scale).round() as u32).max(2) + 1) & !1;
         if self.render_size == (rw, rh) && self.color_tex.is_some() {
             return;
         }

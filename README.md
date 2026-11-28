@@ -33,7 +33,10 @@ python3 neural_renderer/server.py
 > 首次运行会自动从 Hugging Face 下载 `stabilityai/sd-turbo` 权重，加载完成后 Rust 窗口右上角标题会自动显示实时 `AI xx.x FPS` 并立即切换到真实神经网络渲染画面。可通过 `--strength 0.48 --steps 2 --feedback 0.22` 微调细节脑补程度与帧间稳定性。
 
 **选项 C（推荐，最快）：纯 CoreML 后端（SDXL-Turbo + ControlNet-Depth，M5 Max 上比 MPS 快约 1.5×）**
+
+需先完成选项 B 的虚拟环境与 `pip install -r neural_renderer/requirements.txt`（含 `coremltools`），并在该环境中运行：
 ```bash
+source neural_renderer/.venv/bin/activate
 python3 neural_renderer/export_coreml.py      # 仅首次：编译 coreml_bundle
 python3 neural_renderer/coreml_server.py      # 启动后需 ~3 分钟 GPU 预热，完成后才开始监听
 ```
