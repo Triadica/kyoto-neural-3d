@@ -228,8 +228,13 @@ inline Hit traceScene(float3 ro, float3 rd, device const GpuBox* boxes, uint box
                     best.t = t;
                     best.normal = (dot(tr.normal.xyz, rd) < 0.0f) ? tr.normal.xyz : -tr.normal.xyz;
                     best.semantic = tr.v0.w;
-                    best.albedo = (best.semantic > 2.5f) ? float3(0.18f, 0.20f, 0.24f) : float3(0.45f, 0.36f, 0.28f);
-                    best.emissive = 0.0f;
+                    if (best.semantic > 6.5f && best.semantic < 7.5f) {
+                        best.albedo = float3(0.96f, 0.70f, 0.80f); // procedural sakura crown mesh
+                        best.emissive = 0.12f;
+                    } else {
+                        best.albedo = (best.semantic > 2.5f) ? float3(0.18f, 0.20f, 0.24f) : float3(0.45f, 0.36f, 0.28f);
+                        best.emissive = 0.0f;
+                    }
                 }
             }
         }
@@ -238,6 +243,7 @@ inline Hit traceScene(float3 ro, float3 rd, device const GpuBox* boxes, uint box
 }
 
 inline bool isShadowed(float3 ro, float3 rd, device const GpuBox* boxes, uint boxCount,
+                       device const GpuTri* tris, uint triCount,
                        device const BvhNode* nodes, device const uint* primIdx, float maxDist) {
     float3 invRd = 1.0f / select(rd, float3(1e-6f), fabs(rd) < 1e-6f);
     uint stack[32];
@@ -253,7 +259,13 @@ inline bool isShadowed(float3 ro, float3 rd, device const GpuBox* boxes, uint bo
         }
         for (uint k = 0u; k < node.count; k++) {
             uint p = primIdx[node.leftFirst + k];
-            if (p >= boxCount) continue;
+            if (p >= boxCount) {
+                if (triCount == 0u) continue;
+                GpuTri tr = tris[p - boxCount];
+                float t = intersectTri(ro, rd, tr.v0.xyz, tr.v1.xyz, tr.v2.xyz);
+                if (t > 0.04f && t < maxDist) return true;
+                continue;
+            }
             GpuBox b = boxes[p];
             float3 n;
             float2 hit = intersectAABB(ro, invRd, b.minP.xyz, b.maxP.xyz, n);
@@ -414,15 +426,15 @@ kernel void renderKyotoGBuffer(
 
         // Real raytraced sun/moon shadow + 3-ray eaves/corner contact Ambient Occlusion (utilizes M5 Max GPU!)
         float3 surfO = hp + best.normal * 0.05f;
-        float shadow = (ndl > 0.01f && isShadowed(surfO, sunDir, boxes, u.boxCount, bvhNodes, primIdx, 85.0f)) ? 0.28f : 1.0f;
+        float shadow = (ndl > 0.01f && isShadowed(surfO, sunDir, boxes, u.boxCount, tris, u.triCount, bvhNodes, primIdx, 85.0f)) ? 0.28f : 1.0f;
         float ao = 1.0f;
         if (best.t < 75.0f) {
             float3 t1 = normalize(fabs(best.normal.y) < 0.9f ? cross(best.normal, float3(0.0f, 1.0f, 0.0f)) : cross(best.normal, float3(1.0f, 0.0f, 0.0f)));
             float3 t2 = cross(best.normal, t1);
             float occ = 0.0f;
-            occ += isShadowed(surfO, normalize(best.normal + t1 * 0.65f), boxes, u.boxCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
-            occ += isShadowed(surfO, normalize(best.normal - t1 * 0.65f), boxes, u.boxCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
-            occ += isShadowed(surfO, normalize(best.normal + t2 * 0.65f), boxes, u.boxCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
+            occ += isShadowed(surfO, normalize(best.normal + t1 * 0.65f), boxes, u.boxCount, tris, u.triCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
+            occ += isShadowed(surfO, normalize(best.normal - t1 * 0.65f), boxes, u.boxCount, tris, u.triCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
+            occ += isShadowed(surfO, normalize(best.normal + t2 * 0.65f), boxes, u.boxCount, tris, u.triCount, bvhNodes, primIdx, 2.8f) ? 0.20f : 0.0f;
             ao = 1.0f - occ;
         }
 
