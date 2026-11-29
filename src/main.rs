@@ -1,10 +1,13 @@
 mod camera;
+mod bvh;
+mod capture;
 mod kyoto_scene;
 mod neural_bridge;
 mod renderer;
 mod types;
 
 use std::env;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -16,13 +19,28 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use crate::camera::CameraRig;
+use crate::capture::{write_bmp, PixelOrder};
 use crate::kyoto_scene::KyotoScene;
 use crate::neural_bridge::{NeuralBridge, STYLE_NAMES};
 use crate::renderer::KyotoMetalRenderer;
 use crate::types::{CameraPose, NEURAL_H, NEURAL_W};
+use glam::Vec3;
+
+/// Debug frame capture: `P` key or `--capture-every SECS --capture-count N [--capture-dir DIR]`.
+struct CaptureCfg {
+    dir: PathBuf,
+    every: Option<f32>,
+    remaining: u32,
+    next_at: f32,
+    requested: bool,
+    counter: u32,
+    elapsed: f32,
+}
 
 struct App {
     start_fullscreen: bool,
+    render_height: u32,
+    capture: CaptureCfg,
     scene: KyotoScene,
     window: Option<Arc<Window>>,
     renderer: Option<KyotoMetalRenderer>,
@@ -35,6 +53,9 @@ struct App {
     neural_ready: bool,
     has_prev_ai: bool,
     neural_blend: f32,
+    hint_prev_pose: CameraPose,
+    cam_lin_speed: f32,
+    cam_ang_speed: f32,
     ai_curr_cam: CameraPose,
     ai_prev_cam: CameraPose,
     neural_connected: bool,
@@ -47,12 +68,14 @@ struct App {
 }
 
 impl App {
-    fn new(start_fullscreen: bool, obj_path: Option<String>) -> Self {
+    fn new(start_fullscreen: bool, obj_path: Option<String>, capture: CaptureCfg) -> Self {
         let scene = KyotoScene::load_or_default(obj_path.as_deref());
         let camera = CameraRig::new();
         let init_pose = camera.current_pose();
         Self {
             start_fullscreen,
+            render_height: 1080,
+            capture,
             scene,
             window: None,
             renderer: None,
@@ -65,6 +88,9 @@ impl App {
             neural_ready: false,
             has_prev_ai: false,
             neural_blend: 1.0,
+            hint_prev_pose: init_pose,
+            cam_lin_speed: 0.0,
+            cam_ang_speed: 0.0,
             ai_curr_cam: init_pose,
             ai_prev_cam: init_pose,
             neural_connected: false,
@@ -135,7 +161,12 @@ impl ApplicationHandler for App {
             window.set_maximized(true);
         }
 
-        let renderer = KyotoMetalRenderer::new(&window, &self.scene.boxes, &self.scene.tris);
+        let renderer = KyotoMetalRenderer::new(
+            &window,
+            &self.scene.boxes,
+            &self.scene.tris,
+            self.render_height,
+        );
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.last_frame = Instant::now();
@@ -183,6 +214,7 @@ impl ApplicationHandler for App {
                                     KeyCode::KeyG => self.camera.toggle_cruise(),
                                     KeyCode::KeyR => self.camera.reset_view(),
                                     KeyCode::KeyV => self.split_screen = !self.split_screen,
+                                    KeyCode::KeyP => self.capture.requested = true,
                                     KeyCode::KeyT => {
                                         self.style_idx =
                                             (self.style_idx + 1) % (STYLE_NAMES.len() as u32);
@@ -245,8 +277,10 @@ impl ApplicationHandler for App {
                     self.view_mode = (self.view_mode + 1) % 4;
                 }
 
-                // Smooth crossfade ramp (~0.20s) so newly generated AI frames never pop harshly
-                self.neural_blend = (self.neural_blend + dt * 5.0).min(1.0);
+                // Adaptive crossfade: snaps in quickly (~0.14s) while moving, melts gently (~0.30s) when still!
+                let moving_fast = self.camera.vel.length() > 1.2 || !self.camera.auto_cruise;
+                let blend_rate = if moving_fast { 7.2 } else { 3.4 };
+                self.neural_blend = (self.neural_blend + dt * blend_rate).min(1.0);
 
                 if let Some(renderer) = self.renderer.as_mut() {
                     let (got_new, new_pose, connected, nfps) =
@@ -288,13 +322,62 @@ impl ApplicationHandler for App {
                         self.ai_curr_cam,
                         self.ai_prev_cam,
                     );
-                    renderer.render_frame(&uniforms);
+                    self.capture.elapsed += dt;
+                    let timed_due = self.capture.every.is_some()
+                        && self.capture.remaining > 0
+                        && self.capture.elapsed >= self.capture.next_at;
+                    let do_capture = self.capture.requested || timed_due;
+                    if let Some((w, h, bgra)) = renderer.render_frame(&uniforms, do_capture) {
+                        // Advance capture state only once a frame was actually read back
+                        self.capture.requested = false;
+                        if timed_due {
+                            self.capture.next_at = self.capture.elapsed + self.capture.every.unwrap_or(0.0);
+                            self.capture.remaining -= 1;
+                        }
+                        let n = self.capture.counter;
+                        self.capture.counter += 1;
+                        let dir = &self.capture.dir;
+                        let _ = std::fs::create_dir_all(dir);
+                        let res = write_bmp(&dir.join(format!("f{n:03}_screen.bmp")), w, h, &bgra, PixelOrder::Bgra)
+                            .and_then(|_| {
+                                write_bmp(&dir.join(format!("f{n:03}_cond.bmp")), NEURAL_W, NEURAL_H,
+                                    renderer.conditioning_bytes(), PixelOrder::Rgba)
+                            })
+                            .and_then(|_| {
+                                std::fs::write(dir.join(format!("f{n:03}_cond.rgbd")), renderer.conditioning_bytes())
+                            })
+                            .and_then(|_| {
+                                write_bmp(&dir.join(format!("f{n:03}_ai.bmp")), NEURAL_W, NEURAL_H,
+                                    renderer.neural_output_bytes(), PixelOrder::Rgba)
+                            });
+                        eprintln!("[CAPTURE] f{n:03} -> {} ({:?})", dir.display(), res.err());
+                        if self.capture.every.is_some() && self.capture.remaining == 0 {
+                            event_loop.exit();
+                        }
+                    }
 
-                    // Stream current 640x384 sRGB+Depth conditioning buffer & exact camera pose
+                    // Camera-speed detail hint for the neural server, packed into style bits 8..15:
+                    //   1 = fast (1 step), 2 = moderate/cruise (2 steps), 3 = still (3 steps); 0 = none.
+                    let pose = self.camera.current_pose();
+                    let lin = Vec3::from_slice(&pose.pos[..3])
+                        .distance(Vec3::from_slice(&self.hint_prev_pose.pos[..3]))
+                        / dt.max(1e-3);
+                    let fwd_dot = Vec3::from_slice(&pose.forward[..3])
+                        .dot(Vec3::from_slice(&self.hint_prev_pose.forward[..3]));
+                    let up_dot = Vec3::from_slice(&pose.up[..3])
+                        .dot(Vec3::from_slice(&self.hint_prev_pose.up[..3]));
+                    let ang = fwd_dot.min(up_dot).clamp(-1.0, 1.0).acos() / dt.max(1e-3);
+                    self.hint_prev_pose = pose;
+                    let a = (dt * 6.0).min(1.0);
+                    self.cam_lin_speed += (lin - self.cam_lin_speed) * a;
+                    self.cam_ang_speed += (ang - self.cam_ang_speed) * a;
+                    let hint = speed_hint(self.cam_lin_speed, self.cam_ang_speed);
+
+                    // Stream current sRGB+Depth conditioning buffer & exact camera pose
                     self.neural.submit_conditioning_frame(
                         renderer.conditioning_bytes(),
-                        self.style_idx,
-                        self.camera.current_pose(),
+                        pack_style_and_hint(self.style_idx, hint),
+                        pose,
                     );
                 }
 
@@ -318,6 +401,24 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Neural detail hint from smoothed camera speed (m/s, rad/s):
+/// 1 = fast (1 diffusion step), 2 = moderate/cruise (2 steps), 3 = still (3 steps).
+fn speed_hint(lin_speed: f32, ang_speed: f32) -> u32 {
+    if lin_speed < 0.15 && ang_speed < 0.03 {
+        3
+    } else if lin_speed < 3.0 && ang_speed < 0.35 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Packs the hint into bits 8..15 of the protocol's style field; servers read `style & 0xFF`
+/// (older servers use `style % 4`, which is unaffected because 256 is a multiple of 4).
+fn pack_style_and_hint(style_idx: u32, hint: u32) -> u32 {
+    (style_idx & 0xFF) | ((hint & 0xFF) << 8)
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let fullscreen = args.iter().any(|a| a == "--fullscreen");
@@ -325,9 +426,60 @@ fn main() {
         .windows(2)
         .find(|w| w[0] == "--obj")
         .map(|w| w[1].clone());
+    let arg_val = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let capture = CaptureCfg {
+        dir: PathBuf::from(arg_val("--capture-dir").unwrap_or_else(|| "/tmp/kyoto_captures".into())),
+        every: arg_val("--capture-every").and_then(|v| v.parse().ok()),
+        remaining: arg_val("--capture-count").and_then(|v| v.parse().ok()).unwrap_or(1),
+        next_at: arg_val("--capture-start").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        requested: false,
+        counter: 0,
+        elapsed: 0.0,
+    };
 
     let event_loop = EventLoop::new().expect("Failed to create winit EventLoop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(fullscreen, obj_path);
+    let mut app = App::new(fullscreen, obj_path, capture);
+    if let Some(t) = arg_val("--freeze-cruise").and_then(|v| v.parse::<f32>().ok()) {
+        app.camera.cruise_time = t;
+        app.camera.frozen = true;
+    }
+    if let Some(h) = arg_val("--render-height").and_then(|v| v.parse::<u32>().ok()) {
+        app.render_height = h;
+    }
+    if let Some(s) = arg_val("--style").and_then(|v| v.parse::<u32>().ok()) {
+        app.style_idx = s % (STYLE_NAMES.len() as u32);
+    }
+    if let Some(v) = arg_val("--view").and_then(|v| v.parse::<u32>().ok()) {
+        if (1..=4).contains(&v) {
+            app.split_screen = false;
+            app.view_mode = v - 1;
+        }
+    }
     event_loop.run_app(&mut app).expect("EventLoop error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_hint_levels() {
+        assert_eq!(speed_hint(0.0, 0.0), 3);
+        assert_eq!(speed_hint(1.4, 0.1), 2); // auto-cruise speed
+        assert_eq!(speed_hint(12.0, 0.0), 1); // WASD flight
+        assert_eq!(speed_hint(0.5, 1.0), 1); // fast mouse look
+    }
+
+    #[test]
+    fn packed_style_stays_compatible_with_old_servers() {
+        for style in 0..4u32 {
+            for hint in 0..=3u32 {
+                let packed = pack_style_and_hint(style, hint);
+                assert_eq!(packed & 0xFF, style);
+                assert_eq!((packed >> 8) & 0xFF, hint);
+                assert_eq!(packed % 4, style);
+            }
+        }
+    }
 }

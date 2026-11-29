@@ -8,16 +8,18 @@ use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::CGSize;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLDrawable, MTLLibrary, MTLPixelFormat, MTLResourceOptions, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary, MTLOrigin, MTLPixelFormat,
+    MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use raw_window_metal::Layer;
 use winit::window::Window;
 
+use crate::bvh::{Bvh, GpuBvhNode};
 use crate::types::{FrameUniforms, GpuBox, GpuTri, MAX_BOXES, MAX_TRIS, NEURAL_H, NEURAL_W};
 
 pub struct KyotoMetalRenderer {
@@ -31,6 +33,8 @@ pub struct KyotoMetalRenderer {
 
     box_buf: Retained<ProtocolObject<dyn MTLBuffer>>,
     tri_buf: Retained<ProtocolObject<dyn MTLBuffer>>,
+    bvh_buf: Retained<ProtocolObject<dyn MTLBuffer>>,
+    prim_idx_buf: Retained<ProtocolObject<dyn MTLBuffer>>,
     cond_out_buf: Retained<ProtocolObject<dyn MTLBuffer>>,     // GPU -> CPU 640x384 RGB+Depth
     neural_curr_buf: Retained<ProtocolObject<dyn MTLBuffer>>,  // CPU -> GPU latest AI RGBA
     neural_prev_buf: Retained<ProtocolObject<dyn MTLBuffer>>,  // Previous AI RGBA for smooth crossfade
@@ -40,13 +44,14 @@ pub struct KyotoMetalRenderer {
     sem_tex: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
 
     pub render_size: (u32, u32),
+    max_render_h: f32,
     drawable_size: (u32, u32),
     pub box_count: u32,
     pub tri_count: u32,
 }
 
 impl KyotoMetalRenderer {
-    pub fn new(window: &Window, boxes: &[GpuBox], tris: &[GpuTri]) -> Self {
+    pub fn new(window: &Window, boxes: &[GpuBox], tris: &[GpuTri], max_render_h: u32) -> Self {
         let device = MTLCreateSystemDefaultDevice().expect("No Apple Metal GPU device found");
         let queue = device
             .newCommandQueue()
@@ -125,6 +130,32 @@ impl KyotoMetalRenderer {
 
         let box_count = boxes.len().min(MAX_BOXES);
         let tri_count = tris.len().min(MAX_TRIS);
+        let t_bvh = Instant::now();
+        let bvh = Bvh::build(&boxes[..box_count], &tris[..tri_count]);
+        eprintln!(
+            "[INIT] Scene boxes={} tris={} | BVH nodes={} built in {:.1}ms",
+            box_count,
+            tri_count,
+            bvh.nodes.len(),
+            t_bvh.elapsed().as_secs_f64() * 1000.0
+        );
+        let make_shared = |ptr: *const u8, len: usize, what: &str| {
+            let buf = device
+                .newBufferWithLength_options(len.max(16), MTLResourceOptions::StorageModeShared)
+                .unwrap_or_else(|| panic!("Failed to allocate {what} buffer"));
+            unsafe { std::ptr::copy_nonoverlapping(ptr, buf.contents().as_ptr() as *mut u8, len) };
+            buf
+        };
+        let bvh_buf = make_shared(
+            bvh.nodes.as_ptr() as *const u8,
+            bvh.nodes.len() * std::mem::size_of::<GpuBvhNode>(),
+            "BVH node",
+        );
+        let prim_idx_buf = make_shared(
+            bvh.prim_idx.as_ptr() as *const u8,
+            bvh.prim_idx.len() * 4,
+            "BVH prim index",
+        );
         unsafe {
             if box_count > 0 {
                 std::ptr::copy_nonoverlapping(
@@ -151,6 +182,8 @@ impl KyotoMetalRenderer {
             composite_pipe,
             box_buf,
             tri_buf,
+            bvh_buf,
+            prim_idx_buf,
             cond_out_buf,
             neural_curr_buf,
             neural_prev_buf,
@@ -158,6 +191,7 @@ impl KyotoMetalRenderer {
             depth_norm_tex: None,
             sem_tex: None,
             render_size: (0, 0),
+            max_render_h: max_render_h.max(180) as f32,
             drawable_size: (dw, dh),
             box_count: box_count as u32,
             tri_count: tri_count as u32,
@@ -193,9 +227,11 @@ impl KyotoMetalRenderer {
     fn ensure_targets(&mut self) {
         let dw = self.drawable_size.0.max(1) as f32;
         let dh = self.drawable_size.1.max(1) as f32;
-        let scale = (900.0 / dh).min(1.0);
-        let rw = (((dw * scale) as u32).max(320) + 1) & !1;
-        let rh = (((dh * scale) as u32).max(180) + 1) & !1;
+        // Internal G-Buffer height cap (--render-height, default 1080p); lower frees GPU time for the neural server.
+        // One uniform scale keeps the G-buffer aspect equal to the drawable's even when the 320x180 floor applies.
+        let scale = (self.max_render_h / dh).min(1.0).max(320.0 / dw).max(180.0 / dh);
+        let rw = (((dw * scale).round() as u32).max(2) + 1) & !1;
+        let rh = (((dh * scale).round() as u32).max(2) + 1) & !1;
         if self.render_size == (rw, rh) && self.color_tex.is_some() {
             return;
         }
@@ -210,7 +246,6 @@ impl KyotoMetalRenderer {
         unsafe { std::slice::from_raw_parts(self.cond_out_buf.contents().as_ptr() as *const u8, len) }
     }
 
-    /// Zero-copy swap so previous AI frame becomes `prev` and `curr` receives the incoming AI frame
     pub fn promote_and_write_neural(&mut self, incoming_rgba: &[u8]) {
         std::mem::swap(&mut self.neural_prev_buf, &mut self.neural_curr_buf);
         let len = (NEURAL_W * NEURAL_H * 4) as usize;
@@ -225,17 +260,26 @@ impl KyotoMetalRenderer {
         }
     }
 
-    pub fn render_frame(&mut self, uniforms: &FrameUniforms) {
+    pub fn neural_output_bytes(&self) -> &[u8] {
+        let len = (NEURAL_W * NEURAL_H * 4) as usize;
+        unsafe { std::slice::from_raw_parts(self.neural_curr_buf.contents().as_ptr() as *const u8, len) }
+    }
+
+    /// Renders one frame. When `capture` is set, also reads back the presented BGRA8 frame
+    /// (blocking until the GPU finishes) and returns `(width, height, bgra_bytes)`.
+    pub fn render_frame(
+        &mut self,
+        uniforms: &FrameUniforms,
+        capture: bool,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         self.ensure_targets();
-        let Some(drawable) = self.layer.nextDrawable() else {
-            return;
-        };
+        let drawable = self.layer.nextDrawable()?;
         let (Some(color_tex), Some(depth_norm_tex), Some(sem_tex)) = (
             self.color_tex.as_ref(),
             self.depth_norm_tex.as_ref(),
             self.sem_tex.as_ref(),
         ) else {
-            return;
+            return None;
         };
 
         let rw = color_tex.width();
@@ -245,9 +289,7 @@ impl KyotoMetalRenderer {
         let oh = out_tex.height();
         let tg16 = MTLSize { width: 16, height: 16, depth: 1 };
 
-        let Some(cb) = self.queue.commandBuffer() else {
-            return;
-        };
+        let cb = self.queue.commandBuffer()?;
 
         if let Some(enc) = cb.computeCommandEncoder() {
             let u_ptr = NonNull::new(uniforms as *const FrameUniforms as *mut c_void).unwrap();
@@ -259,6 +301,8 @@ impl KyotoMetalRenderer {
                 enc.setBuffer_offset_atIndex(Some(&self.box_buf), 0, 0);
                 enc.setBuffer_offset_atIndex(Some(&self.tri_buf), 0, 1);
                 enc.setBytes_length_atIndex(u_ptr, u_len, 2);
+                enc.setBuffer_offset_atIndex(Some(&self.bvh_buf), 0, 3);
+                enc.setBuffer_offset_atIndex(Some(&self.prim_idx_buf), 0, 4);
                 enc.setTexture_atIndex(Some(color_tex), 0);
                 enc.setTexture_atIndex(Some(depth_norm_tex), 1);
                 enc.setTexture_atIndex(Some(sem_tex), 2);
@@ -268,13 +312,15 @@ impl KyotoMetalRenderer {
                 );
             }
 
-            // Pass 2: Downsample 640x384 sRGB+Depth conditioning buffer into Unified Memory
+            // Pass 2: Closed-loop 3D-reprojected 640x384 sRGB+Depth conditioning buffer
             enc.setComputePipelineState(&self.downsample_pipe);
             unsafe {
                 enc.setTexture_atIndex(Some(color_tex), 0);
                 enc.setTexture_atIndex(Some(depth_norm_tex), 1);
+                enc.setTexture_atIndex(Some(sem_tex), 2);
                 enc.setBuffer_offset_atIndex(Some(&self.cond_out_buf), 0, 0);
-                enc.setBytes_length_atIndex(u_ptr, u_len, 1);
+                enc.setBuffer_offset_atIndex(Some(&self.neural_curr_buf), 0, 1);
+                enc.setBytes_length_atIndex(u_ptr, u_len, 2);
                 enc.dispatchThreads_threadsPerThreadgroup(
                     MTLSize { width: NEURAL_W as usize, height: NEURAL_H as usize, depth: 1 },
                     tg16,
@@ -300,8 +346,73 @@ impl KyotoMetalRenderer {
             enc.endEncoding();
         }
 
+        let readback = if capture {
+            let bpr = ow * 4;
+            let buf = self
+                .device
+                .newBufferWithLength_options(bpr * oh, MTLResourceOptions::StorageModeShared);
+            if let (Some(buf), Some(blit)) = (buf, cb.blitCommandEncoder()) {
+                unsafe {
+                    blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+                        &out_tex,
+                        0,
+                        0,
+                        MTLOrigin { x: 0, y: 0, z: 0 },
+                        MTLSize { width: ow, height: oh, depth: 1 },
+                        &buf,
+                        0,
+                        bpr,
+                        bpr * oh,
+                    );
+                }
+                blit.endEncoding();
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mtl_drawable: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         cb.presentDrawable(mtl_drawable);
         cb.commit();
+
+        readback.map(|buf| {
+            cb.waitUntilCompleted();
+            let gpu_ms = (cb.GPUEndTime() - cb.GPUStartTime()) * 1000.0;
+            eprintln!("[CAPTURE] Metal frame GPU time {gpu_ms:.2} ms (render {rw}x{rh} -> {ow}x{oh})");
+            let len = ow * oh * 4;
+            let bytes =
+                unsafe { std::slice::from_raw_parts(buf.contents().as_ptr() as *const u8, len) };
+            (ow as u32, oh as u32, bytes.to_vec())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shader is compiled from source at runtime, so catch Metal compile errors in CI.
+    /// Skips (passes) on machines without a Metal device, e.g. some virtualized runners.
+    #[test]
+    fn shader_compiles_with_all_kernels() {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            eprintln!("No Metal device; skipping shader compile check");
+            return;
+        };
+        let src = include_str!("../shaders/kyoto_shader.metal");
+        let library = device
+            .newLibraryWithSource_options_error(&NSString::from_str(src), Some(&MTLCompileOptions::new()))
+            .unwrap_or_else(|e| panic!("Metal shader compile failed: {e:?}"));
+        for name in ["renderKyotoGBuffer", "downsampleCondition", "compositeDisplay"] {
+            let f = library
+                .newFunctionWithName(&NSString::from_str(name))
+                .unwrap_or_else(|| panic!("missing kernel {name}"));
+            device
+                .newComputePipelineStateWithFunction_error(&f)
+                .unwrap_or_else(|e| panic!("pipeline {name} failed: {e:?}"));
+        }
     }
 }

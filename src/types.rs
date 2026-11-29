@@ -1,6 +1,6 @@
-pub const NEURAL_W: u32 = 640;
-pub const NEURAL_H: u32 = 384;
-pub const MAX_BOXES: usize = 512;
+pub const NEURAL_W: u32 = 1024;
+pub const NEURAL_H: u32 = 576;
+pub const MAX_BOXES: usize = 768;
 pub const MAX_TRIS: usize = 32_768;
 
 #[repr(C)]
@@ -64,4 +64,26 @@ pub struct GpuTri {
     pub v1: [f32; 4],     // xyz = pos, w = 0
     pub v2: [f32; 4],     // xyz = pos, w = 0
     pub normal: [f32; 4], // xyz = unit normal, w = 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// These structs are bound directly as Metal buffers; sizes must match kyoto_shader.metal.
+    #[test]
+    fn gpu_struct_layouts_match_shader() {
+        assert_eq!(std::mem::size_of::<CameraPose>(), 64);
+        assert_eq!(std::mem::size_of::<FrameUniforms>(), 16 * 4 + 3 * 64);
+        assert_eq!(std::mem::offset_of!(FrameUniforms, curr_cam), 64);
+        assert_eq!(std::mem::size_of::<GpuBox>(), 48);
+        assert_eq!(std::mem::size_of::<GpuTri>(), 64);
+        assert_eq!(std::mem::size_of::<crate::bvh::GpuBvhNode>(), 32);
+    }
+
+    #[test]
+    fn neural_resolution_is_latent_aligned() {
+        assert_eq!(NEURAL_W % 64, 0);
+        assert_eq!(NEURAL_H % 64, 0);
+    }
 }

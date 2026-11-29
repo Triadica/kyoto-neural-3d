@@ -3,4 +3,6 @@ perf_log.txt
 .DS_Store
 neural_renderer/.venv
 neural_renderer/__pycache__
+neural_renderer/coreml_bundle*
 assets/*.zip
+__pycache__/

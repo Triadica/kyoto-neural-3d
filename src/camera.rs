@@ -22,6 +22,8 @@ pub struct CameraRig {
     pub sim_time: f32,
     pub cruise_time: f32,
     pub auto_cruise: bool,
+    /// Hold the cruise camera at `cruise_time` (reproducible captures via `--freeze-cruise T`)
+    pub frozen: bool,
     pub keys_down: HashSet<KeyCode>,
     pub gilrs: Option<Gilrs>,
     pub controller_name: String,
@@ -48,6 +50,7 @@ impl CameraRig {
             sim_time: 0.0,
             cruise_time: 0.0,
             auto_cruise: true,
+            frozen: false,
             keys_down: HashSet::new(),
             gilrs,
             controller_name,
@@ -76,40 +79,40 @@ impl CameraRig {
         }
     }
 
-    /// Rotate camera in its local frame (yaw around local up, pitch around local right, roll around local forward)
+    /// Rotate camera in its right-handed local frame (+X=right, +Y=up, -Z=forward)
     fn apply_local_rotation(&mut self, d_yaw: f32, d_pitch: f32, d_roll: f32) {
         let q_yaw = Quat::from_axis_angle(Vec3::Y, d_yaw);
         let q_pitch = Quat::from_axis_angle(Vec3::X, d_pitch);
-        let q_roll = Quat::from_axis_angle(Vec3::Z, d_roll);
+        let q_roll = Quat::from_axis_angle(-Vec3::Z, d_roll);
         self.rot = (self.rot * q_yaw * q_pitch * q_roll).normalize();
     }
 
     pub fn mouse_look(&mut self, dx: f32, dy: f32) {
         self.auto_cruise = false;
-        self.apply_local_rotation(-dx * 0.0045, dy * 0.0045, 0.0);
+        self.apply_local_rotation(-dx * 0.0045, -dy * 0.0045, 0.0);
     }
 
-    /// Cinematic street-level glide down Hanamikoji cobblestone lane through the Torii gate toward Yasaka Pagoda
+    /// Unobstructed hero glide across the arched red bridge & down lantern-lit Hanamikoji toward illuminated Yasaka Pagoda
     fn eval_cruise_pose(&mut self, t: f32) {
-        let a = t * 0.14;
-        let x = 1.55 * a.sin();
-        let y = 3.2 + 1.2 * (a * 0.7).sin().abs();
-        let z = -34.0 + 26.0 * (0.5 - 0.5 * a.cos());
+        let a = t * 0.12;
+        let x = 1.15 * a.sin();
+        let y = 3.1 + 1.4 * (a * 0.6).sin().abs();
+        let z = -29.0 + 24.0 * (0.5 - 0.5 * a.cos());
         let pos = Vec3::new(x, y, z);
-        let target = Vec3::new(0.0, 9.2, 28.0);
+        let target = Vec3::new(0.0, 11.5, 18.0); // Frame the towering 5-story Yasaka Pagoda dead center!
         let forward = (target - pos).normalize_or_zero();
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
 
         self.pos = pos;
-        // Build orthonormal basis where local +Z = forward, local +X = right, local +Y = up
-        self.rot = Quat::from_mat3(&glam::Mat3::from_cols(right, up, forward)).normalize();
+        // Right-handed orthonormal basis (det = +1): local +X = right, +Y = up, -Z = forward
+        self.rot = Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward)).normalize();
     }
 
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let right = (self.rot * Vec3::X).normalize();
         let up = (self.rot * Vec3::Y).normalize();
-        let forward = (self.rot * Vec3::Z).normalize();
+        let forward = (self.rot * -Vec3::Z).normalize();
         (forward, right, up)
     }
 
@@ -204,7 +207,7 @@ impl CameraRig {
                 let rx = dz(gp.value(Axis::RightStickX));
                 let ry = dz(gp.value(Axis::RightStickY));
 
-                // Left stick: Y = forward/back, X = yaw left/right
+                // Left stick: Y = forward/back, X = yaw left/right (right stick push = turn right)
                 move_z += ly;
                 yaw_in -= lx * 1.45;
 
@@ -212,12 +215,12 @@ impl CameraRig {
                 move_x += rx;
                 move_y += ry;
 
-                // D-Pad: Up/Down = pitch, Left/Right = roll (6-DOF Soluble spinGlanceBy!)
+                // D-Pad: Up/Down = pitch (Up looks up), Left/Right = roll (6-DOF Soluble spinGlanceBy!)
                 let d_up = if gp.is_pressed(Button::DPadUp) { 1.0 } else { 0.0 };
                 let d_down = if gp.is_pressed(Button::DPadDown) { 1.0 } else { 0.0 };
                 let d_left = if gp.is_pressed(Button::DPadLeft) { 1.0 } else { 0.0 };
                 let d_right = if gp.is_pressed(Button::DPadRight) { 1.0 } else { 0.0 };
-                pitch_in -= (d_up - d_down) * 1.15;
+                pitch_in += (d_up - d_down) * 1.15;
                 roll_in += (d_left - d_right) * 1.25;
 
                 // L1 / R1: Soluble speedy boost
@@ -301,7 +304,9 @@ impl CameraRig {
             } else {
                 1.0
             };
-            self.cruise_time += dt * speed_mul;
+            if !self.frozen {
+                self.cruise_time += dt * speed_mul;
+            }
             self.eval_cruise_pose(self.cruise_time);
             return action;
         }
