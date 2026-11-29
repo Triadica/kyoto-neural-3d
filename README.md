@@ -41,6 +41,7 @@ python3 neural_renderer/export_coreml.py      # 仅首次：编译 coreml_bundle
 python3 neural_renderer/coreml_server.py      # 启动后需 ~3 分钟 GPU 预热，完成后才开始监听
 ```
 * 默认**运动自适应步数**：Rust 视口在请求头中附带相机速度提示，快速移动时 1 步（响应优先），巡航 2 步，静止 3 步（细节优先）；`--no-adaptive --steps N --strength S` 可改回固定步数。
+* 修改 `export_coreml.py` 中的 `STYLE_PROMPTS` 后，可用 `python3 neural_renderer/export_coreml.py --prompts-only` 在几秒内仅刷新现有 bundle 的提示词嵌入，无需重新导出模型。
 * Metal 视口内部 G-Buffer 默认 1080p（`--render-height 1440` 可提高左侧传统渲染清晰度，但会占用更多 GPU、降低 AI 帧率）。
 
 ## 调试截图
@@ -49,7 +50,7 @@ python3 neural_renderer/coreml_server.py      # 启动后需 ~3 分钟 GPU 预�
 ```bash
 cargo run --release -- --capture-start 12 --capture-every 6 --capture-count 3 --capture-dir /tmp/kyoto_captures
 ```
-每次输出 `fNNN_screen.bmp`（最终合成画面）、`fNNN_cond.bmp` / `fNNN_cond.rgbd`（送入神经网络的 RGB+Depth 条件帧）、`fNNN_ai.bmp`（最新一帧原始 AI 输出），并打印该帧的 Metal GPU 耗时。可配合 `--style 0-3`、`--view 1-4` 固定风格与视图。
+每次输出 `fNNN_screen.bmp`（最终合成画面）、`fNNN_cond.bmp` / `fNNN_cond.rgbd`（送入神经网络的 RGB+Depth 条件帧）、`fNNN_ai.bmp`（最新一帧原始 AI 输出），并打印该帧的 Metal GPU 耗时。可配合 `--style 0-3`、`--view 1-4` 固定风格与视图，`--freeze-cruise T` 把巡航相机固定在第 T 秒的位置，便于前后版本逐像素对比。
 
 ## 测试
 

@@ -38,13 +38,14 @@ STYLE_PROMPTS = [
     (
         "RAW photorealistic 8k night architectural photography of Kyoto Gion street, "
         "glowing five-story Yasaka wooden pagoda centered in background, vermilion canal bridge, "
-        "wet cobblestone reflecting warm orange lanterns, dark cedar machiya with glowing shoji windows, Leica 35mm"
+        "wet cobblestone reflecting warm orange lanterns, dark cedar machiya with glowing shoji windows, "
+        "pink cherry blossom trees, Leica 35mm"
     ),
     # 1: 雪后初霁町屋
     (
         "RAW photorealistic 8k winter architectural photography of Kyoto Gion street, "
         "five-story Yasaka wooden pagoda centered in background, fresh white snow on dark kawara tile roofs, "
-        "wooden canal bridge, weathered cedar machiya townhouses, crisp morning sunlight, Sony A7R V 35mm"
+        "wooden canal bridge, weathered cedar machiya townhouses, snow-laden cherry trees, crisp morning sunlight, Sony A7R V 35mm"
     ),
     # 2: 黄昏樱花鸭川
     (
@@ -55,7 +56,7 @@ STYLE_PROMPTS = [
     # 3: 水墨浮世绘京都
     (
         "traditional Japanese ukiyo-e woodblock print of Kyoto Gion street and five-story Yasaka pagoda at twilight, "
-        "Hiroshige masterwork, deep indigo sky, warm glowing lanterns, handmade washi paper grain, crisp carved lines"
+        "Hiroshige masterwork, deep indigo sky, warm glowing lanterns, cherry blossom trees, handmade washi paper grain, crisp carved lines"
     ),
 ]
 
@@ -187,7 +188,16 @@ def main():
         default="neural_renderer/coreml_bundle",
         help="Output directory for compiled .mlpackage bundle",
     )
+    parser.add_argument(
+        "--prompts-only",
+        action="store_true",
+        help="Only re-encode STYLE_PROMPTS into an existing bundle's metadata.npz (seconds; no model re-export)",
+    )
     args = parser.parse_args()
+
+    if args.prompts_only:
+        update_prompt_embeddings(args.model, args.out_dir)
+        return
 
     # Convert into a staging dir and publish only after every artifact succeeds, so a failed
     # re-export never leaves new metadata next to stale fixed-shape .mlpackage files.
@@ -226,19 +236,7 @@ def main():
 
     # 1. Pre-encode all 4 Kyoto style CLIP embeddings + exact deterministic Euler schedules
     print("[COREML] Pre-computing CLIP embeddings & deterministic Euler schedules...")
-    prompt_list = []
-    pooled_list = []
-    with torch.no_grad():
-        for p in STYLE_PROMPTS:
-            enc = pipe.encode_prompt(
-                prompt=p,
-                device="cpu",
-                num_images_per_prompt=1,
-                do_classifier_free_guidance=False,
-            )
-            prompt_list.append(enc[0].cpu().numpy().astype(np.float16))
-            if is_sdxl:
-                pooled_list.append(enc[2].cpu().numpy().astype(np.float16))
+    prompt_list, pooled_list = encode_style_prompts(pipe, is_sdxl)
 
     sched = EulerDiscreteScheduler.from_config(pipe.scheduler.config)
     sched_data = {}
@@ -342,6 +340,42 @@ def main():
     print(f"\n[COREML] All done! Launch real-time server with:")
     print(f"         python3 neural_renderer/coreml_server.py --bundle {args.out_dir}")
 
+
+
+def encode_style_prompts(pipe, is_sdxl: bool):
+    prompt_list, pooled_list = [], []
+    with torch.no_grad():
+        for p in STYLE_PROMPTS:
+            enc = pipe.encode_prompt(
+                prompt=p,
+                device="cpu",
+                num_images_per_prompt=1,
+                do_classifier_free_guidance=False,
+            )
+            prompt_list.append(enc[0].cpu().numpy().astype(np.float16))
+            if is_sdxl:
+                pooled_list.append(enc[2].cpu().numpy().astype(np.float16))
+    return prompt_list, pooled_list
+
+
+def update_prompt_embeddings(model_id: str, bundle_dir: str):
+    """Refresh prompt embeddings in place; the compiled UNet takes them as runtime inputs."""
+    meta_path = os.path.join(bundle_dir, "metadata.npz")
+    meta = dict(np.load(meta_path))
+    is_sdxl = bool(meta["is_sdxl"][0])
+    print(f"[COREML] Loading text encoders from {model_id}...")
+    try:
+        pipe = AutoPipelineForImage2Image.from_pretrained(model_id, dtype=torch.float32)
+    except TypeError:
+        pipe = AutoPipelineForImage2Image.from_pretrained(model_id, torch_dtype=torch.float32)
+    prompt_list, pooled_list = encode_style_prompts(pipe, is_sdxl)
+    meta["prompt_embeds"] = np.stack(prompt_list, axis=0)
+    if is_sdxl:
+        meta["pooled_embeds"] = np.stack(pooled_list, axis=0)
+    tmp_path = meta_path + ".tmp.npz"
+    np.savez(tmp_path, **meta)
+    os.replace(tmp_path, meta_path)
+    print(f"[COREML] Updated {len(prompt_list)} style embeddings in {meta_path}")
 
 
 BUNDLE_ARTIFACTS = ("metadata.npz", "vae_encoder.mlpackage", "vae_decoder.mlpackage", "unet_control.mlpackage")

@@ -472,6 +472,8 @@ impl KyotoScene {
             (-6.8, 8.8, 2.2),
             (6.8, 8.8, 2.2),
         ];
+        let mut tris: Vec<GpuTri> = Vec::new();
+        let mut tris_seed: u32 = 0;
         for (tx, tz, r) in tree_spots {
             // Trunk
             push_box(
@@ -482,23 +484,9 @@ impl KyotoScene {
                 Vec3::new(0.24, 0.17, 0.12),
                 0.0,
             );
-            // Layered sakura blossom crown (2 overlapping clusters for organic silhouette)
-            push_box(
-                Vec3::new(tx - r, 2.9, tz - r),
-                Vec3::new(tx + r, 2.9 + r * 1.25, tz + r),
-                7.0,
-                0.0,
-                Vec3::new(0.95, 0.68, 0.78),
-                0.12,
-            );
-            push_box(
-                Vec3::new(tx - r * 0.7, 3.4 + r * 0.6, tz - r * 0.7),
-                Vec3::new(tx + r * 0.7, 3.4 + r * 1.55, tz + r * 0.7),
-                7.0,
-                0.0,
-                Vec3::new(0.98, 0.76, 0.84),
-                0.14,
-            );
+            // Lumpy, rounded sakura crown mesh (triangles) so the depth ControlNet sees foliage, not a cube
+            crown_mesh(&mut tris, Vec3::new(tx, 2.9 + r * 0.72, tz), r, tris_seed);
+            tris_seed = tris_seed.wrapping_add(1);
         }
 
         // -------------------------------------------------------------------
@@ -668,9 +656,80 @@ impl KyotoScene {
 
         Self {
             boxes,
-            tris: Vec::new(),
+            tris,
             label: "京都祇园白川·朱红桥·八坂五重塔".to_string(),
         }
+    }
+}
+
+/// Displaced icosphere (subdivision 2, 320 faces) for one sakura crown. `sem` 7 = sakura.
+fn crown_mesh(out: &mut Vec<GpuTri>, center: Vec3, r: f32, seed: u32) {
+    let t = (1.0 + 5f32.sqrt()) * 0.5;
+    let mut verts: Vec<Vec3> = [
+        (-1.0, t, 0.0), (1.0, t, 0.0), (-1.0, -t, 0.0), (1.0, -t, 0.0),
+        (0.0, -1.0, t), (0.0, 1.0, t), (0.0, -1.0, -t), (0.0, 1.0, -t),
+        (t, 0.0, -1.0), (t, 0.0, 1.0), (-t, 0.0, -1.0), (-t, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, z)| Vec3::new(x, y, z).normalize())
+    .collect();
+    let mut faces: Vec<[usize; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    for _ in 0..2 {
+        let mut mid = std::collections::HashMap::new();
+        let mut next = Vec::with_capacity(faces.len() * 4);
+        let mut midpoint = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
+            *mid.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                verts.push(((verts[a] + verts[b]) * 0.5).normalize());
+                verts.len() - 1
+            })
+        };
+        for [a, b, c] in faces {
+            let ab = midpoint(a, b, &mut verts);
+            let bc = midpoint(b, c, &mut verts);
+            let ca = midpoint(c, a, &mut verts);
+            next.extend([[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]);
+        }
+        faces = next;
+    }
+
+    // Smooth lobes from a few random "blossom clump" directions give an organic, bumpy silhouette
+    let hash = |k: u32| -> f32 {
+        let mut h = seed.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        (h & 0xFFFF) as f32 / 65535.0
+    };
+    let lobes: Vec<(Vec3, f32)> = (0..7u32)
+        .map(|i| {
+            let d = Vec3::new(hash(i * 4) * 2.0 - 1.0, hash(i * 4 + 1) * 1.4 - 0.4, hash(i * 4 + 2) * 2.0 - 1.0);
+            (d.normalize_or_zero(), 0.12 + 0.16 * hash(i * 4 + 3))
+        })
+        .collect();
+    let world: Vec<Vec3> = verts
+        .iter()
+        .map(|&d| {
+            let bump: f32 = lobes.iter().map(|&(ld, amp)| amp * d.dot(ld).max(0.0).powi(6)).sum();
+            let squash = Vec3::new(1.0, 0.78, 1.0); // crowns are wider than tall
+            let flat_bottom = if d.y < -0.35 { 0.82 } else { 1.0 };
+            center + d * squash * r * (0.88 + bump) * flat_bottom
+        })
+        .collect();
+
+    for [a, b, c] in faces {
+        let (p0, p1, p2) = (world[a], world[b], world[c]);
+        let n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+        out.push(GpuTri {
+            v0: [p0.x, p0.y, p0.z, 7.0],
+            v1: [p1.x, p1.y, p1.z, 0.0],
+            v2: [p2.x, p2.y, p2.z, 0.0],
+            normal: [n.x, n.y, n.z, 0.0],
+        });
     }
 }
 
@@ -682,7 +741,7 @@ mod tests {
     fn default_scene_fits_gpu_buffers() {
         let scene = KyotoScene::load_or_default(None);
         assert!(!scene.boxes.is_empty() && scene.boxes.len() <= MAX_BOXES);
-        assert!(scene.tris.is_empty());
+        assert!(scene.tris.len() <= MAX_TRIS);
         for b in &scene.boxes {
             for a in 0..3 {
                 assert!(b.min_p[a] <= b.max_p[a], "inverted box {:?}", b);
@@ -698,6 +757,20 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(scene.tris.len(), 2);
         assert!(scene.label.starts_with("PLATEAU OBJ"));
+    }
+
+    #[test]
+    fn sakura_crown_mesh_is_closed_and_outward_facing() {
+        let mut tris = Vec::new();
+        let center = Vec3::new(3.0, 5.0, -2.0);
+        crown_mesh(&mut tris, center, 2.5, 7);
+        assert_eq!(tris.len(), 320);
+        for t in &tris {
+            assert_eq!(t.v0[3], 7.0);
+            let c = (Vec3::from_slice(&t.v0[..3]) + Vec3::from_slice(&t.v1[..3]) + Vec3::from_slice(&t.v2[..3])) / 3.0;
+            assert!(Vec3::from_slice(&t.normal[..3]).dot(c - center) > 0.0, "inward-facing face");
+            assert!(c.distance(center) < 2.5 * 1.6);
+        }
     }
 
     #[test]
